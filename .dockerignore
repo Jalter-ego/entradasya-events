@@ -1,0 +1,21 @@
+# Se instalan/compilan dentro de la imagen
+node_modules
+dist
+
+# Secretos y datos locales: nunca dentro de la imagen
+.env
+.env.*
+keys
+*.pem
+data
+
+# No hacen falta para ejecutar el servicio
+.git
+.github
+tests
+coverage
+reports
+*.log
+README.md
+Dockerfile
+.dockerignore
