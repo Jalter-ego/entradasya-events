@@ -1,10 +1,12 @@
 name: CI events
 
-# Flujo:
-#   1. Seguridad del código  ─┐
-#   2. Seguridad del Dockerfile ─┼─> 4. Typecheck, tests, build y artifact
-#   3. Seguridad de la imagen ─┘     (solo corre si TODOS los escaneos pasan)
-# Cualquier hallazgo de seguridad hace fallar su job y detiene el pipeline.
+# Etapas (misma estructura que el pipeline de clase), cada una espera a la anterior:
+#   1. CI                    typecheck, tests, build y artifact
+#   2. Seguridad: código     Semgrep (SAST)
+#   3. Seguridad: Dockerfile Terrascan (Tenable)
+#   4. Build imagen          docker build y se guarda la imagen como artifact
+#   5. Seguridad: imagen     Grype
+# Si una etapa falla (por ejemplo un escaneo encuentra un problema), las siguientes no corren.
 
 on:
   push:
@@ -25,132 +27,12 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 1. Código fuente: dependencias, análisis estático (SAST) y secretos
+  # 1. CI: typecheck, tests, build y artifact
   # ---------------------------------------------------------------------------
-  code-scan:
-    name: "Seguridad: código"
+  ci:
+    name: "1. CI: tests y artifact"
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
-      - name: Descargar código (historial completo para Gitleaks)
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Instalar Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Instalar pnpm
-        uses: pnpm/action-setup@v6
-
-      # Vulnerabilidades conocidas en dependencias de producción (falla con HIGH o CRITICAL).
-      - name: pnpm audit (dependencias)
-        run: pnpm audit --prod --audit-level high
-
-      # SAST: patrones inseguros en TypeScript/Node (inyección, eval, crypto débil...).
-      - name: Semgrep (SAST)
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 \
-            semgrep scan --metrics=off --error \
-              --config p/typescript --config p/nodejs --config p/javascript \
-              --exclude tests
-
-      # Secretos (claves, tokens, contraseñas) en todo el historial de git.
-      - name: Gitleaks (secretos)
-        run: |
-          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
-            git /repo --redact --verbose
-
-  # ---------------------------------------------------------------------------
-  # 2. Dockerfile: buenas prácticas y configuración insegura
-  # ---------------------------------------------------------------------------
-  dockerfile-scan:
-    name: "Seguridad: Dockerfile"
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Descargar código
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Hadolint
-        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
-        with:
-          dockerfile: Dockerfile
-          failure-threshold: warning
-
-      - name: Checkov
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src bridgecrew/checkov:3.4.14 \
-            --file Dockerfile --framework dockerfile --compact
-
-      # Terrascan es el escáner open source de Tenable (exit 3 = violaciones encontradas).
-      # Reglas omitidas, con justificación:
-      #   AC_DOCKER_0041  falso positivo: marca "FROM base AS ..." (referencia a una etapa
-      #                   interna del multi-stage, no una imagen) como si usara :latest.
-      #   AC_DOCKER_00024 el --chown es necesario: la imagen distroless corre como nonroot
-      #                   y debe poder escribir las portadas en /app/data (no tiene shell
-      #                   para hacer chown después).
-      - name: Terrascan (Tenable)
-        run: |
-          docker run --rm -v "$PWD:/iac" -w /iac tenable/terrascan:1.19.9 \
-            scan -i docker -f Dockerfile --verbose \
-              --skip-rules "AC_DOCKER_0041,AC_DOCKER_00024"
-
-  # ---------------------------------------------------------------------------
-  # 3. Imagen construida: CVEs del SO y de node_modules, y configuración final
-  # ---------------------------------------------------------------------------
-  image-scan:
-    name: "Seguridad: imagen"
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: dockerfile-scan
-    steps:
-      - name: Descargar código
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Construir imagen
-        run: docker build -t "$IMAGE" .
-
-      - name: Trivy
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.IMAGE }}
-          version: v0.77.0
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-
-      - name: Grype
-        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        with:
-          image: ${{ env.IMAGE }}
-          fail-build: true
-          severity-cutoff: high
-          only-fixed: true
-          output-format: table
-
-      # Dockle: buenas prácticas CIS sobre la imagen ya construida (usuario root, secretos en ENV...).
-      - name: Dockle
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            goodwithtech/dockle:v0.4.15 --exit-code 1 --exit-level warn "$IMAGE"
-
-  # ---------------------------------------------------------------------------
-  # 4. Build: solo si los tres escaneos de seguridad pasaron
-  # ---------------------------------------------------------------------------
-  build:
-    name: Typecheck, tests y build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: [code-scan, dockerfile-scan, image-scan]
 
     services:
       postgres:
@@ -228,3 +110,109 @@ jobs:
           path: reports/junit.xml
           if-no-files-found: warn
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 2. Seguridad del código: Semgrep (análisis estático / SAST)
+  # ---------------------------------------------------------------------------
+  code-scan:
+    name: "2. Seguridad: código (Semgrep)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: ci
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Busca patrones inseguros en TypeScript/Node (inyección, eval, TLS sin verificar...).
+      # --error hace que cualquier hallazgo termine con código de salida 1.
+      - name: Semgrep
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 \
+            semgrep scan --metrics=off --error \
+              --config p/typescript --config p/nodejs --config p/javascript \
+              --exclude tests
+
+  # ---------------------------------------------------------------------------
+  # 3. Seguridad del Dockerfile: Terrascan (escáner open source de Tenable)
+  # ---------------------------------------------------------------------------
+  dockerfile-scan:
+    name: "3. Seguridad: Dockerfile (Terrascan - Tenable)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: code-scan
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Exit 3 = violaciones encontradas. Reglas omitidas, con justificación:
+      #   AC_DOCKER_0041  falso positivo: marca "FROM base AS ..." (referencia a una etapa
+      #                   interna del multi-stage, no una imagen) como si usara :latest.
+      #   AC_DOCKER_00024 el --chown es necesario: la imagen distroless corre como nonroot
+      #                   y debe poder escribir las portadas en /app/data (no tiene shell
+      #                   para hacer chown después).
+      - name: Terrascan
+        run: |
+          docker run --rm -v "$PWD:/iac" -w /iac tenable/terrascan:1.19.9 \
+            scan -i docker -f Dockerfile --verbose \
+              --skip-rules "AC_DOCKER_0041,AC_DOCKER_00024"
+
+  # ---------------------------------------------------------------------------
+  # 4. Build de la imagen Docker
+  # ---------------------------------------------------------------------------
+  docker-build:
+    name: "4. Build imagen Docker"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: dockerfile-scan
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Construir imagen
+        run: docker build -t "$IMAGE" .
+
+      # Cada job corre en una máquina distinta: la imagen se guarda como artifact
+      # para que la etapa de escaneo la pueda cargar.
+      - name: Guardar imagen
+        run: docker save "$IMAGE" | gzip > image.tar.gz
+
+      - name: Subir imagen como artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: events-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: image.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # 5. Seguridad de la imagen: Grype (CVEs del sistema operativo y de node_modules)
+  # ---------------------------------------------------------------------------
+  image-scan:
+    name: "5. Seguridad: imagen (Grype)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: docker-build
+    steps:
+      - name: Descargar imagen
+        uses: actions/download-artifact@v7
+        with:
+          name: events-image-${{ github.sha }}-${{ github.run_attempt }}
+
+      - name: Cargar imagen
+        run: gunzip -c image.tar.gz | docker load
+
+      # Falla con vulnerabilidades HIGH o CRITICAL que ya tienen versión corregida.
+      - name: Grype
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.IMAGE }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
