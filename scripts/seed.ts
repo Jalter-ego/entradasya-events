@@ -12,6 +12,7 @@ if (!process.env.DATABASE_URL || !organizerId) {
 const db = createPool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === 'true',
+  sslCaFile: process.env.DATABASE_SSL_CA || undefined,
   schema: process.env.DB_SCHEMA || 'public',
 });
 const currency = (process.env.CURRENCY || 'BOB').toUpperCase();
