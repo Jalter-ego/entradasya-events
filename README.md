@@ -58,6 +58,7 @@ El código y las migraciones son los mismos; solo cambia el `.env`:
 ```env
 DATABASE_URL=postgres://postgres.<ref>:<clave>@aws-0-<region>.pooler.supabase.com:5432/postgres
 DATABASE_SSL=true
+DATABASE_SSL_CA=./certs/supabase-ca.crt   # CA del proveedor; el certificado siempre se verifica
 DB_SCHEMA=events
 ```
 
@@ -72,7 +73,7 @@ Ver [`.env.example`](.env.example). Las principales:
 
 | Variable | Uso |
 |---|---|
-| `DATABASE_URL`, `DATABASE_SSL`, `DB_SCHEMA` | Conexión a Postgres o Supabase. |
+| `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_SSL_CA`, `DB_SCHEMA` | Conexión a Postgres o Supabase. |
 | `JWT_PUBLIC_KEY_FILE` o `JWT_PUBLIC_KEY`, `JWT_ALG`, `JWT_ISSUER`, `JWT_AUDIENCE` | Verificación local del JWT de auth (P1). |
 | `INTERNAL_TOKEN_ORDERS` | Token compartido solo con orders para `/internal/*` (header `X-Internal-Token`). |
 | `CURRENCY` | Moneda acordada (ISO 4217). |

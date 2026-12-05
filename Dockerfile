@@ -1,44 +1,38 @@
-# EntradasYa - servicio events (eventos, sectores y cupos)
-# Build multi-etapa: se compila con todas las dependencias y la imagen final
-# solo lleva el JavaScript compilado y las dependencias de producción.
+ARG NODE_VERSION=24
 
-# ---- Etapa 1: deps (solo dependencias de producción) ------------------------
-FROM node:22-alpine AS deps
+# base de compilacion
+FROM node:${NODE_VERSION}-trixie-slim AS base
+ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable
 WORKDIR /app
-RUN npm install -g pnpm@12.11.2
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --prod --frozen-lockfile
 
-# ---- Etapa 2: build (todas las dependencias + compilar TypeScript) ----------
-FROM node:22-alpine AS build
-WORKDIR /app
-RUN npm install -g pnpm@12.11.2
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --frozen-lockfile
+# build con todas las dependencias
+FROM base AS build
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src
-RUN pnpm build
+RUN pnpm run build
+COPY scripts ./scripts
+COPY migrations ./migrations
+RUN mkdir -p /out/data/event-covers
 
-# ---- Etapa 3: runtime (la imagen que se ejecuta) ----------------------------
-FROM node:22-alpine
-ENV NODE_ENV=production \
-    HOST=0.0.0.0 \
-    PORT=3002 \
-    EVENTS_STORAGE_DIR=/data/event-covers
+# prod-deps solo dependencias de produccion
+FROM base AS prod-deps
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm install --prod --frozen-lockfile --ignore-scripts
+
+# runtime distroless sin shell ni gestor de paquetes
+FROM gcr.io/distroless/nodejs${NODE_VERSION}-debian13:nonroot AS runtime
 WORKDIR /app
-
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3002 EVENTS_STORAGE_DIR=/app/data/event-covers
 COPY package.json ./
-
-# Carpeta de portadas: montar un volumen aquí para que persistan.
-RUN mkdir -p /data/event-covers && chown -R node:node /data
-USER node
-
-# Informativo: el servicio escucha en PORT (3002 por defecto).
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build --chown=65532:65532 /out/data /app/data
+USER nonroot
 EXPOSE 3002
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${PORT}/health" || exit 1
-
-CMD ["node", "dist/server.js"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+CMD ["dist/server.js"]

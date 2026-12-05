@@ -10,6 +10,7 @@ const config = loadConfig();
 const db = createPool({
   connectionString: config.databaseUrl,
   ssl: config.databaseSsl,
+  sslCaFile: config.databaseSslCaFile,
   schema: config.dbSchema,
 });
 

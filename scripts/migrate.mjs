@@ -1,6 +1,7 @@
 // Ejecuta las migraciones contra DATABASE_URL (Postgres local o Supabase).
 // Uso: npm run migrate            -> aplica las pendientes
 //      npm run migrate -- down    -> revierte la última
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runner } from 'node-pg-migrate';
 
@@ -11,7 +12,12 @@ if (!databaseUrl) {
 }
 
 const schema = process.env.DB_SCHEMA || 'public';
-const ssl = process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
+// Con SSL el certificado del servidor siempre se verifica (CA del sistema o DATABASE_SSL_CA).
+const caFile = process.env.DATABASE_SSL_CA;
+const ssl =
+  process.env.DATABASE_SSL === 'true'
+    ? { ca: caFile ? readFileSync(caFile, 'utf8') : undefined }
+    : undefined;
 const direction = process.argv[2] === 'down' ? 'down' : 'up';
 
 await runner({
