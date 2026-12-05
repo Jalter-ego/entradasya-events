@@ -1,21 +1,10 @@
-# Se instalan/compilan dentro de la imagen
-node_modules
-dist
-
-# Secretos y datos locales: nunca dentro de la imagen
-.env
-.env.*
-keys
-*.pem
-data
-
-# No hacen falta para ejecutar el servicio
-.git
-.github
-tests
-coverage
-reports
-*.log
-README.md
-Dockerfile
-.dockerignore
+# Lista blanca: el contexto de build solo incluye lo que el Dockerfile usa.
+# Así nunca entran .env, claves, node_modules, dist locales, tests ni .git.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!src/
+!scripts/
+!migrations/
