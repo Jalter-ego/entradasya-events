@@ -1,7 +1,15 @@
 name: CI events
 
+# Flujo:
+#   1. Seguridad del código  ─┐
+#   2. Seguridad del Dockerfile ─┼─> 4. Typecheck, tests, build y artifact
+#   3. Seguridad de la imagen ─┘     (solo corre si TODOS los escaneos pasan)
+# Cualquier hallazgo de seguridad hace fallar su job y detiene el pipeline.
+
 on:
   push:
+    branches: [develop]
+  pull_request:
     branches: [develop]
   workflow_dispatch:
 
@@ -12,11 +20,133 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE: entradasya-events:${{ github.sha }}
+
 jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Código fuente: dependencias, análisis estático (SAST) y secretos
+  # ---------------------------------------------------------------------------
+  code-scan:
+    name: "Seguridad: código"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Descargar código (historial completo para Gitleaks)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Instalar pnpm
+        uses: pnpm/action-setup@v6
+
+      # Vulnerabilidades conocidas en dependencias de producción (falla con HIGH o CRITICAL).
+      - name: pnpm audit (dependencias)
+        run: pnpm audit --prod --audit-level high
+
+      # SAST: patrones inseguros en TypeScript/Node (inyección, eval, crypto débil...).
+      - name: Semgrep (SAST)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 \
+            semgrep scan --metrics=off --error \
+              --config p/typescript --config p/nodejs --config p/javascript \
+              --exclude tests
+
+      # Secretos (claves, tokens, contraseñas) en todo el historial de git.
+      - name: Gitleaks (secretos)
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --verbose
+
+  # ---------------------------------------------------------------------------
+  # 2. Dockerfile: buenas prácticas y configuración insegura
+  # ---------------------------------------------------------------------------
+  dockerfile-scan:
+    name: "Seguridad: Dockerfile"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Hadolint
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: Checkov
+        uses: bridgecrewio/checkov-action@99bb2caf247dfd9f03cf984373bc6043d4e32ebf # v12.1347.0
+        with:
+          file: Dockerfile
+          framework: dockerfile
+          quiet: true
+          soft_fail: false
+
+      # Terrascan es el escáner open source de Tenable (exit 3 = violaciones encontradas).
+      - name: Terrascan (Tenable)
+        run: |
+          docker run --rm -v "$PWD:/iac" -w /iac tenable/terrascan:1.19.9 \
+            scan -i docker -f Dockerfile --verbose
+
+  # ---------------------------------------------------------------------------
+  # 3. Imagen construida: CVEs del SO y de node_modules, y configuración final
+  # ---------------------------------------------------------------------------
+  image-scan:
+    name: "Seguridad: imagen"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: dockerfile-scan
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Construir imagen
+        run: docker build -t "$IMAGE" .
+
+      - name: Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          version: v0.77.0
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Grype
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.IMAGE }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
+      # Dockle: buenas prácticas CIS sobre la imagen ya construida (usuario root, secretos en ENV...).
+      - name: Dockle
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            goodwithtech/dockle:v0.4.15 --exit-code 1 --exit-level warn "$IMAGE"
+
+  # ---------------------------------------------------------------------------
+  # 4. Build: solo si los tres escaneos de seguridad pasaron
+  # ---------------------------------------------------------------------------
   build:
     name: Typecheck, tests y build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [code-scan, dockerfile-scan, image-scan]
 
     services:
       postgres:
