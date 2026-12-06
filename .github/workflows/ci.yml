@@ -206,12 +206,59 @@ jobs:
         run: gunzip image.tar.gz
 
       # Escanea los paquetes del sistema operativo y las dependencias (node_modules) que
-      # quedaron dentro de la imagen, contra la base OSV.dev. Sale con código 1 si encuentra
-      # vulnerabilidades; las aceptadas con justificación van en osv-scanner.toml.
+      # quedaron dentro de la imagen, contra la base OSV.dev, y guarda el reporte en JSON.
       - name: OSV-Scanner
         run: |
           docker run --rm -v "$PWD:/work" -w /work ghcr.io/google/osv-scanner:v2.7.1 \
-            scan image --archive image.tar
+            scan image --archive image.tar --format json --output osv-report.json || true
+          docker run --rm -v "$PWD:/work" -w /work ghcr.io/google/osv-scanner:v2.7.1 \
+            scan image --archive image.tar --format table || true
+
+      # Misma política que antes con Grype: el pipeline falla con vulnerabilidades
+      # HIGH o CRITICAL (CVSS >= 7.0) que ya tienen versión corregida. Las que el
+      # proveedor todavía no parcheó se muestran en el reporte pero no bloquean.
+      - name: Gate (HIGH/CRITICAL con fix disponible)
+        shell: python3 {0}
+        run: |
+          import json, sys
+          data = json.load(open("osv-report.json"))
+          blocking = []
+          for result in data.get("results", []):
+              for pkg in result.get("packages", []):
+                  info = pkg.get("package", {})
+                  eco = (info.get("ecosystem") or "").split(":")[0]
+                  vulns = {v["id"]: v for v in pkg.get("vulnerabilities", [])}
+                  for group in pkg.get("groups", []):
+                      try:
+                          score = float(group.get("max_severity") or 0)
+                      except ValueError:
+                          score = 0
+                      if score < 7.0:
+                          continue
+                      fixed = any(
+                          "fixed" in event
+                          for vid in group.get("ids", []) if vid in vulns
+                          for aff in vulns[vid].get("affected", [])
+                          if (aff.get("package", {}).get("ecosystem") or "").split(":")[0] == eco
+                          for rng in aff.get("ranges", [])
+                          for event in rng.get("events", [])
+                      )
+                      if fixed:
+                          blocking.append(f'{info.get("name")} {info.get("version")}  {",".join(group["ids"])}  CVSS {score}')
+          if blocking:
+              print("Vulnerabilidades HIGH/CRITICAL con fix disponible:")
+              print("\n".join(sorted(set(blocking))))
+              sys.exit(1)
+          print("Sin vulnerabilidades HIGH/CRITICAL con fix disponible.")
+
+      - name: Subir reporte OSV
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: osv-report-${{ github.sha }}-${{ github.run_attempt }}
+          path: osv-report.json
+          if-no-files-found: warn
+          retention-days: 30
 
   # ---------------------------------------------------------------------------
   # 6. Push de la imagen: solo llega acá si pasaron los escaneos de código,
