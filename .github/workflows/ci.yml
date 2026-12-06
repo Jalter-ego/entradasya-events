@@ -172,8 +172,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # La etiqueta "source" vincula la imagen con este repositorio en GHCR; sin ella
+      # el GITHUB_TOKEN no tiene permiso para publicarla en la etapa 6.
       - name: Construir imagen
-        run: docker build -t "$IMAGE" .
+        run: |
+          docker build -t "$IMAGE"             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}"             --label "org.opencontainers.image.revision=${{ github.sha }}" .
 
       # Cada job corre en una máquina distinta: la imagen se guarda como artifact
       # para que la etapa de escaneo la pueda cargar.
