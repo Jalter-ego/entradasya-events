@@ -202,17 +202,25 @@ jobs:
         with:
           name: events-image-${{ github.sha }}-${{ github.run_attempt }}
 
+      - name: Descargar código
+        uses: actions/checkout@v7
+        with:
+          path: src
+          persist-credentials: false
+
       - name: Descomprimir imagen
         run: gunzip image.tar.gz
 
-      # Escanea los paquetes del sistema operativo y las dependencias (node_modules) que
-      # quedaron dentro de la imagen, contra la base OSV.dev, y guarda el reporte en JSON.
+      # Escanea los paquetes del sistema operativo de la imagen y las dependencias del
+      # lockfile (pnpm no deja en node_modules el inventario que OSV lee de la imagen),
+      # contra la base OSV.dev, y guarda los reportes en JSON.
       - name: OSV-Scanner
         run: |
-          docker run --rm -v "$PWD:/work" -w /work ghcr.io/google/osv-scanner:v2.7.1 \
-            scan image --archive image.tar --format json --output osv-report.json || true
-          docker run --rm -v "$PWD:/work" -w /work ghcr.io/google/osv-scanner:v2.7.1 \
-            scan image --archive image.tar --format table || true
+          OSV="docker run --rm -v $PWD:/work -w /work ghcr.io/google/osv-scanner:v2.7.1"
+          $OSV scan image --archive image.tar --format json --output osv-image.json || true
+          $OSV scan source -r src --format json --output osv-deps.json || true
+          $OSV scan image --archive image.tar --format table || true
+          $OSV scan source -r src --format table || true
 
       # Misma política que antes con Grype: el pipeline falla con vulnerabilidades
       # HIGH o CRITICAL (CVSS >= 7.0) que ya tienen versión corregida. Las que el
@@ -221,9 +229,15 @@ jobs:
         shell: python3 {0}
         run: |
           import json, sys
-          data = json.load(open("osv-report.json"))
           blocking = []
-          for result in data.get("results", []):
+          results = []
+          for name in ("osv-image.json", "osv-deps.json"):
+              try:
+                  results += json.load(open(name)).get("results", [])
+              except (OSError, ValueError):
+                  print(f"No se pudo leer {name}")
+                  sys.exit(1)
+          for result in results:
               for pkg in result.get("packages", []):
                   info = pkg.get("package", {})
                   eco = info.get("ecosystem") or ""
@@ -256,7 +270,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: osv-report-${{ github.sha }}-${{ github.run_attempt }}
-          path: osv-report.json
+          path: osv-*.json
           if-no-files-found: warn
           retention-days: 30
 
