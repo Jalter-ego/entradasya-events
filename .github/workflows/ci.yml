@@ -226,7 +226,7 @@ jobs:
           for result in data.get("results", []):
               for pkg in result.get("packages", []):
                   info = pkg.get("package", {})
-                  eco = (info.get("ecosystem") or "").split(":")[0]
+                  eco = info.get("ecosystem") or ""
                   vulns = {v["id"]: v for v in pkg.get("vulnerabilities", [])}
                   for group in pkg.get("groups", []):
                       try:
@@ -239,7 +239,7 @@ jobs:
                           "fixed" in event
                           for vid in group.get("ids", []) if vid in vulns
                           for aff in vulns[vid].get("affected", [])
-                          if (aff.get("package", {}).get("ecosystem") or "").split(":")[0] == eco
+                          if (aff.get("package", {}).get("ecosystem") or "") == eco
                           for rng in aff.get("ranges", [])
                           for event in rng.get("events", [])
                       )
