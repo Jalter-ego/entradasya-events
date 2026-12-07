@@ -171,7 +171,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/iac" -w /iac tenable/terrascan:1.19.9 \
             scan -i docker -f Dockerfile --verbose \
-              --skip-rules "AC_DOCKER_0041,AC_DOCKER_00024"
+              
 
       - name: Subir reporte Terrascan
         if: ${{ always() && !cancelled() }}
