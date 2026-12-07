@@ -1,14 +1,5 @@
 name: CI events
 
-# Etapas (misma estructura que el pipeline de clase), cada una espera a la anterior:
-#   1. CI                    typecheck, tests, build y artifact
-#   2. Seguridad: código     Bearer (SAST)
-#   3. Seguridad: Dockerfile Terrascan (Tenable)
-#   4. Build imagen          docker build y se guarda la imagen como artifact
-#   5. Seguridad: imagen     OSV-Scanner
-#   6. Push imagen           solo si todo lo anterior pasó (GHCR)
-# Si una etapa falla (por ejemplo un escaneo encuentra un problema), las siguientes no corren.
-
 on:
   push:
     branches: [develop]
