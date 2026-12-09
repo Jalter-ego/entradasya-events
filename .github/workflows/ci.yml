@@ -290,6 +290,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write   # token OIDC para firmar sin clave (keyless) con cosign
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - name: Descargar imagen
         uses: actions/download-artifact@v7
@@ -305,10 +308,42 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Tag y push
+        id: push
         run: |
           REPO="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker tag "$IMAGE" "$REPO:${{ github.sha }}"
           docker tag "$IMAGE" "$REPO:develop"
           docker push "$REPO:${{ github.sha }}"
           docker push "$REPO:develop"
-          echo "Imagen publicada: $REPO:${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
+          # Se firma el digest (inmutable), no el tag (un tag se puede mover)
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:${{ github.sha }}")
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Imagen publicada: $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Instalar cosign
+        uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Firmar imagen (cosign keyless)
+        run: cosign sign --yes "${{ steps.push.outputs.digest }}"
+
+
+  verify-signature:
+    name: "7. Verificar firma (cosign)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: push-image
+    permissions:
+      contents: read
+    steps:
+      - name: Instalar cosign
+        uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      # Solo se acepta la imagen si la firmó ESTE workflow, en develop, de ESTE repo
+      - name: Verificar firma antes de usar la imagen
+        run: |
+          cosign verify "${{ needs.push-image.outputs.digest }}"             --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/ci.yml@refs/heads/develop"             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"             --output text
+          echo "Firma válida: ${{ needs.push-image.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
