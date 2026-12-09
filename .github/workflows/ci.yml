@@ -336,7 +336,8 @@ jobs:
           docker push "$REPO:${{ github.sha }}"
           docker push "$REPO:develop"
           # Se firma el digest (inmutable), no el tag (un tag se puede mover)
-          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:${{ github.sha }}")
+          DIGEST=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REPO:${{ github.sha }}" | grep "^$REPO@")
+          test -n "$DIGEST" || { echo "No se encontró el digest de $REPO"; exit 1; }
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Imagen publicada: $DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
